@@ -30,6 +30,7 @@ import { startAbandonedCartTracker } from "./jobs/abandonedCartTracker.js";
 import { startMlDailyChargeJob }     from "./ml/mlDailyChargeJob.js";
 import { startMlStockSync }          from "./jobs/mlStockSync.js";
 import { startYolodercyeDispatchSummary } from "./jobs/yolodercyeDispatchSummary.js";
+import { startYolodercyeStockAlert }      from "./jobs/yolodercyeStockAlert.js";
 
 const app  = express();
 const PORT = process.env.PORT || 3000;
@@ -114,6 +115,7 @@ startAbandonedCartTracker();
 startMlDailyChargeJob();
 startMlStockSync();
 startYolodercyeDispatchSummary(); // resumen diario de despacho, solo para yolodercye@gmail.com (09:00 y 16:30 ART)
+startYolodercyeStockAlert();      // aviso diario de productos activos sin stock, solo para yolodercye@gmail.com (08:00 ART)
 
 // Evita que la API crashee por promesas rechazadas sin capturar
 process.on("unhandledRejection", (reason) => {
