@@ -45,6 +45,13 @@ const SHIPMENT_STATUS_DONE = new Set(["cancelled", "shipped", "delivered", "not_
 // Estados de envío que no son una venta que se concretó (el pedido nunca va a llegar a destino).
 const SHIPMENT_STATUS_VOID = new Set(["cancelled", "not_delivered", "returned"]);
 
+// Publicaciones que se venden como pack pero en Ventaz están vinculadas al producto suelto: cada
+// unidad vendida de la publicación son N unidades del producto. Solo cuenta para estos mails (no
+// toca stock, costos ni deuda). Clave: ml_item_id de la publicación; valor: unidades por venta.
+const PACK_UNITS = {
+  MLA2230394081: 2, // "Luz led pared recargable rgb sensor ... x2" → LAMPARA DE PARED DOBLE CON SENSOR RGB (SD-01)
+};
+
 const argDay = (date) => (date ? new Date(date).toLocaleDateString("en-CA", { timeZone: TZ }) : null);
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -142,18 +149,19 @@ function stillToShip(row) {
 
 // Total por producto de un conjunto de pedidos: código, nombre y cantidad. Un producto sin
 // vincular (item que nunca se asignó a uno de Ventaz) se agrupa por el título de la publicación.
+// Las publicaciones de PACK_UNITS suman N unidades por cada unidad vendida.
 async function totalsByProduct(orderIds) {
   if (orderIds.length === 0) return [];
   const { rows } = await pool.query(
     `SELECT COALESCE(p.code, NULLIF(woi.code, ''), '—') AS code,
             COALESCE(p.name, woi.name)                  AS name,
-            SUM(woi.quantity)::int                      AS quantity
+            SUM(woi.quantity * COALESCE(($2::jsonb ->> woi.ml_item_id)::int, 1))::int AS quantity
      FROM web_order_items woi
      LEFT JOIN products p ON p.id = woi.product_id
      WHERE woi.web_order_id = ANY($1::uuid[])
      GROUP BY COALESCE(p.id::text, woi.name), p.code, woi.code, p.name, woi.name
-     ORDER BY SUM(woi.quantity) DESC, COALESCE(p.name, woi.name)`,
-    [orderIds]
+     ORDER BY SUM(woi.quantity * COALESCE(($2::jsonb ->> woi.ml_item_id)::int, 1)) DESC, COALESCE(p.name, woi.name)`,
+    [orderIds, JSON.stringify(PACK_UNITS)]
   );
   return rows;
 }
