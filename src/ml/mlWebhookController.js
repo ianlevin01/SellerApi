@@ -3,6 +3,7 @@ import * as repo from "./mlRepository.js";
 import * as svc from "./mlService.js";
 import { getValidToken } from "./mlTokenService.js";
 import * as listingSvc from "./mlListingService.js";
+import { recordSaleEconomics, recordShipmentUpdate } from "./mlFlexService.js";
 import { getCotizacion } from "../payouts/payoutsRepository.js";
 import { getSellerPlatformPct, shownCostWithOverride } from "../utils/pricing.js";
 import { getSellerPlan } from "../utils/sellerPlan.js";
@@ -266,8 +267,10 @@ export async function processOrder(conn, order) {
   // vendedor termina poniendo de su bolsillo. Se calcula UNA sola vez acá, al procesar el
   // pedido — no es una estimación de cuando se publicó, es del envío real de esta venta.
   let mlShippingCost = null;
+  let mlShipment = null; // el envío completo, para registrar la economía Flex (ver recordSaleEconomics)
   if (order.shipping?.id) {
     const shipment = await svc.getShipment(token, order.shipping.id).catch(() => null);
+    mlShipment = shipment;
     logisticType = shipment?.logistic_type || null;
     shipmentStatus = shipment?.status || null;
     shipmentSubstatus = shipment?.substatus || null;
@@ -325,6 +328,11 @@ export async function processOrder(conn, order) {
   if (sellerEmail) {
     sendMlSaleNotification(sellerEmail, { numero: updated[0].numero, total: order.total_amount }).catch(() => {});
   }
+
+  // Ingresos Brutos retenidos por Mercado Pago y, en envíos Flex, zona/costo del courier/bonificación
+  // de ML — se registran con la venta, junto con el resto de sus costos (ver mlFlexService). Va al
+  // final, con la venta ya completa guardada: nunca puede dejar un pedido a medio registrar.
+  await recordSaleEconomics({ orderId: webOrderId, token, mlOrder: order, shipment: mlShipment });
 }
 
 async function handleItem(conn, resourcePath) {
@@ -357,6 +365,11 @@ async function handleShipmentUpdate(conn, resourcePath) {
     [shipment.status || null, shipment.substatus || null, shipment.status_history?.date_shipped || null,
      dispatched, String(shipmentId)]
   );
+
+  // Completa lo que la venta no pudo registrar (zona/costo/bonificación Flex) y, con el envío ya
+  // entregado, relee la retención de IIBB de cada venta (ver mlFlexService). Nunca rompe el webhook.
+  await recordShipmentUpdate(token, shipment).catch(err =>
+    console.error(`[ml-webhook] no se pudo completar la economía del envío ${shipmentId}:`, err.message));
 }
 
 // ML dispara el topic "questions" ante CUALQUIER cambio del JSON de la pregunta (confirmado con

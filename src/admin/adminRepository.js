@@ -267,6 +267,7 @@ export async function getMlSales({ from, to, chargeStatus } = {}) {
            wo.ml_cost_amount, wo.ml_charge_status, wo.ml_logistic_type, wo.created_at,
            wo.ml_dispatch_expected_date, wo.ml_dispatch_sla_status, wo.ml_dispatched_at,
            wo.ml_shipment_status, wo.ml_shipment_substatus, wo.ml_date_shipped,
+           wo.ml_receiver_province, wo.ml_receiver_city, wo.ml_receiver_zip, wo.ml_flex_zone,
            s.id AS seller_id, s.name AS seller_name, s.email AS seller_email, s.plan_id,
            COALESCE((SELECT json_agg(json_build_object(
                'id', woi.id, 'productId', woi.product_id, 'name', woi.name,

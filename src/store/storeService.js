@@ -372,7 +372,9 @@ async function computeGanancia(orders, { planId, orderPlatformPct, cotizacion, c
       const adjustedCost = isMl ? baseCost : baseCost * (1 + orderPlatformPct / 100) / 1.30;
       costo_producto += adjustedCost * item.quantity;
       const diferencia = Number(item.unit_price) - adjustedCost;
-      if (diferencia > 0) ganancia_producto += diferencia * item.quantity;
+      // Mercado Libre: ganancia exacta, una venta por debajo del costo resta (el precio se puede cambiar
+      // directo en ML). Ecommerce: el precio mínimo ya está validado, así que nunca resta.
+      if (isMl || diferencia > 0) ganancia_producto += diferencia * item.quantity;
     }
 
     // Comisión real de Mercado Libre (sale_fee por unidad, ya guardada por el webhook al
@@ -386,11 +388,26 @@ async function computeGanancia(orders, { planId, orderPlatformPct, cotizacion, c
     // mostrar "no se sabe" en vez de confundirlo con un costo confirmado de $0.
     const envioGratisMl = order.ml_shipping_cost != null ? Number(order.ml_shipping_cost) : null;
     const freeShippingAbsorbed = Number(order.free_shipping_absorbed || 0);
-    const ganancia_vendedor = Math.max(
-      0, ganancia_producto - freeShippingAbsorbed - comisionMl - (envioGratisMl || 0)
-    );
 
-    return { ...order, ganancia_vendedor, costo_producto, comision_ml: comisionMl, envio_gratis_ml: envioGratisMl };
+    // Solo Mercado Libre — datos reales de la venta que se registran al venderse (ver mlFlexService):
+    // costo de la entrega Flex con el courier, bonificación que paga ML por ese envío y retención de
+    // Ingresos Brutos de Mercado Pago. null = todavía no registrado (ventas anteriores al backfill).
+    const envioFlex        = isMl && order.ml_flex_courier_cost != null ? Number(order.ml_flex_courier_cost) : null;
+    const bonificacionFlex = isMl && order.ml_flex_bonus        != null ? Number(order.ml_flex_bonus)        : null;
+    const iibbMl           = isMl && order.ml_iibb_amount       != null ? Number(order.ml_iibb_amount)       : null;
+
+    const gananciaNeta = ganancia_producto - freeShippingAbsorbed - comisionMl - (envioGratisMl || 0)
+      - (envioFlex || 0) + (bonificacionFlex || 0) - (iibbMl || 0);
+    // En Mercado Libre la ganancia es exacta, así que una venta con pérdida se muestra negativa — salvo
+    // que algún artículo no tenga producto asignado todavía (se desconoce su costo y el número no
+    // significaría nada): ahí, como en ecommerce, el piso sigue en 0.
+    const allItemsLinked = order.items.length > 0 && order.items.every(i => i.product_id);
+    const ganancia_vendedor = isMl && allItemsLinked ? gananciaNeta : Math.max(0, gananciaNeta);
+
+    return {
+      ...order, ganancia_vendedor, costo_producto, comision_ml: comisionMl, envio_gratis_ml: envioGratisMl,
+      envio_flex: envioFlex, bonificacion_flex: bonificacionFlex, iibb_ml: iibbMl,
+    };
   });
 }
 
