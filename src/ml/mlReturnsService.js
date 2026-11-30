@@ -188,11 +188,11 @@ export async function resolveReturn(returnId, { approved, amount, trackingCode }
 // a diferencia de una devolución (claim), acá nunca se llegó a entregar nada, el pedido
 // simplemente no se concretó. idempotencyKey prefijado "cancel-" para no colisionar nunca con
 // un claim_id real de ML (son numéricos) en la misma tabla ml_returns.
-export async function handleOrderCancelled({ sellerId, webOrderId, mlOrderId, amount, wasCharged }) {
+export async function handleOrderCancelled({ sellerId, webOrderId, mlOrderId, amount, wasCharged, notify = true }) {
   return processReturn({
     idempotencyKey: `cancel-${mlOrderId}`,
     reason: "cancelled",
-    sellerId, webOrderId, mlOrderId, amount, wasCharged,
+    sellerId, webOrderId, mlOrderId, amount, wasCharged, notify,
   });
 }
 
@@ -201,7 +201,9 @@ export async function handleOrderCancelled({ sellerId, webOrderId, mlOrderId, am
 // (devolución resuelta a favor del comprador) o 'cancelled' (el pedido se canceló sin
 // concretarse) — mismo mecanismo de reversión de deuda, pero con el texto correcto para cada
 // caso (una cancelación NO es una devolución).
-export async function processReturn({ idempotencyKey, reason, sellerId, webOrderId, mlOrderId, amount, wasCharged }) {
+// notify=false: no le manda el mail al vendedor — para regularizar pedidos viejos desde un script (ver
+// scripts/settleCancelledOrders.mjs) sin avisarle por cancelaciones de hace semanas.
+export async function processReturn({ idempotencyKey, reason, sellerId, webOrderId, mlOrderId, amount, wasCharged, notify = true }) {
   const status  = wasCharged ? "refunded_to_seller" : "voided";
   const claimed = await returnsRepo.claimReturn({ idempotencyKey, reason, sellerId, webOrderId, mlOrderId, amount, status });
   if (!claimed) return; // ML reintentó el mismo webhook (o ya se había procesado) — no se duplica
@@ -233,7 +235,7 @@ export async function processReturn({ idempotencyKey, reason, sellerId, webOrder
   const newColor = reason === "cancelled" ? "cancelled" : "refunded";
   await pool.query(`UPDATE web_orders SET color = $2 WHERE id = $1`, [webOrderId, newColor]);
 
-  const sellerEmail = await walletRepo.getSellerEmail(sellerId);
+  const sellerEmail = notify ? await walletRepo.getSellerEmail(sellerId) : null;
   if (sellerEmail) {
     if (reason === "cancelled") {
       sendMlCancelledOrderNotification(sellerEmail, { amount, mlOrderId, credited: wasCharged }).catch(() => {});
