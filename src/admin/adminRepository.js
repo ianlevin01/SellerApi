@@ -353,11 +353,10 @@ export async function getMlOrderItemForAssign(itemId) {
 // El manejo de la deuda depende de si el ítem era "nativo" (product_id ya cargado Y
 // ml_match_method NULL — se resolvió solo vía ml_listings al procesar la venta, ver
 // mlWebhookController.processOrder): para esos, el costo de ESTE ítem quedó sumado directo al
-// total del pedido en ese momento, sin guardarse por separado en unit_cost (el webhook nunca lo
-// escribe ahí) — no hay forma confiable de reconstruir cuánto se cobró originalmente sin volver
-// a calcularlo con la cotización de HOY en vez de la del día real de la venta, así que acá NO se
-// toca la deuda ya generada — reasignar un nativo solo corrige a qué producto apunta de acá en
-// más. Para todo lo demás (sin asignar, sugerido, o ya asignado a mano antes) si HABÍA un
+// total del pedido en ese momento, y el costo de ese ítem (con la cotización del día de la venta)
+// quedó congelado en unit_cost — por eso acá NO se toca la deuda ya generada: reasignar un nativo
+// solo corrige a qué producto apunta de acá en más, el costo cobrado y mostrado no cambia. Para
+// todo lo demás (sin asignar, sugerido, o ya asignado a mano antes) si HABÍA un
 // unit_cost guardado de una asignación previa, se resta esa parte antes de sumar la nueva — así
 // una reasignación ajusta la deuda por la diferencia real, en vez de sumarse encima de la vieja.
 export async function assignMlOrderItemProduct(itemId, { productId, productName, unitCost, sellerId }) {

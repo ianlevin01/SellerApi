@@ -240,7 +240,9 @@ export async function getMonthlyFinanceBreakdown(sellerId, monthsBack = 12) {
        COALESCE(SUM(wo.ml_shipping_cost), 0)::numeric AS shipping_cost,
        COALESCE(SUM(wo.ml_flex_bonus), 0)::numeric AS flex_bonus,
        COALESCE(SUM(wo.ml_flex_courier_cost), 0)::numeric AS flex_courier_cost,
-       COALESCE(SUM(wo.ml_iibb_amount), 0)::numeric AS iibb_amount
+       COALESCE(SUM(wo.ml_iibb_amount), 0)::numeric AS iibb_amount,
+       COALESCE(SUM(wo.ml_financing_cost), 0)::numeric AS financing_cost,
+       COALESCE(SUM(wo.ml_coupon_cost), 0)::numeric AS coupon_cost
      FROM web_orders wo
      WHERE wo.seller_id = $1 AND wo.channel = 'mercadolibre' AND wo.color = ANY($2)
        AND wo.created_at >= (now() - ($3 || ' months')::interval)
@@ -269,13 +271,16 @@ export async function getMonthlyFinanceBreakdown(sellerId, monthsBack = 12) {
     flexBonus:        Number(r.flex_bonus),
     flexCourierCost:  Number(r.flex_courier_cost),
     iibbAmount:       Number(r.iibb_amount),
+    financingCost:    Number(r.financing_cost),
+    couponCost:       Number(r.coupon_cost),
     mlCommission: feesByMonth.get(r.month_start) || 0,
   }));
 }
 
 // flexBonus/flexCourierCost/iibbAmount (ver mlFlexService): bonificación que paga ML por cada envío
 // Flex, costo del courier de esa entrega y retención de Ingresos Brutos de Mercado Pago — se registran
-// al momento de la venta, como el resto de sus costos.
+// al momento de la venta, como el resto de sus costos. financingCost/couponCost: cuotas y cupones a cargo
+// del vendedor que Mercado Pago descontó del pago (ver mlFlexService.classifyPaymentCharges).
 // Mismos datos reales que getMonthlyFinanceBreakdown, pero para un rango de fechas arbitrario
 // (sin agrupar por mes) — usado por el selector "Por rango" de Rentabilidad. from/to son fechas
 // calendario en zona ART ('YYYY-MM-DD'), mismo criterio que mlStatsRepository.getKpis.
@@ -287,7 +292,9 @@ export async function getFinanceBreakdownForRange(sellerId, from, to) {
        COALESCE(SUM(wo.ml_shipping_cost), 0)::numeric AS shipping_cost,
        COALESCE(SUM(wo.ml_flex_bonus), 0)::numeric AS flex_bonus,
        COALESCE(SUM(wo.ml_flex_courier_cost), 0)::numeric AS flex_courier_cost,
-       COALESCE(SUM(wo.ml_iibb_amount), 0)::numeric AS iibb_amount
+       COALESCE(SUM(wo.ml_iibb_amount), 0)::numeric AS iibb_amount,
+       COALESCE(SUM(wo.ml_financing_cost), 0)::numeric AS financing_cost,
+       COALESCE(SUM(wo.ml_coupon_cost), 0)::numeric AS coupon_cost
      FROM web_orders wo
      WHERE wo.seller_id = $1 AND wo.channel = 'mercadolibre' AND wo.color = ANY($2)
        AND (wo.created_at AT TIME ZONE '${ART}')::date BETWEEN $3 AND $4`,
@@ -309,6 +316,8 @@ export async function getFinanceBreakdownForRange(sellerId, from, to) {
     flexBonus:        Number(r.flex_bonus),
     flexCourierCost:  Number(r.flex_courier_cost),
     iibbAmount:       Number(r.iibb_amount),
+    financingCost:    Number(r.financing_cost),
+    couponCost:       Number(r.coupon_cost),
     mlCommission: Number(feeRows[0].ml_commission),
   };
 }

@@ -1,9 +1,13 @@
 // Economía real de cada venta de Mercado Libre que la API de ventas no trae directamente, para que
 // la ganancia (Mis pedidos y Rentabilidad) sea exacta. Se registra AL MOMENTO DE LA VENTA, igual
 // que el costo del producto y la comisión (ver mlWebhookController.processOrder):
-//   - Ingresos Brutos (ml_iibb_amount): lo que Mercado Pago retuvo del pago de esa venta
-//     (charges_details de tipo "tax"). Depende de la provincia del comprador y no es una tasa fija:
-//     puede ser 0, 0,025% o varios %, por eso se lee de cada pago.
+//   - Lo que Mercado Pago descontó del pago de esa venta además de la comisión y el envío (charges_details):
+//       ml_iibb_amount: retención de Ingresos Brutos (líneas "tax"). Depende de la provincia del
+//         comprador y no es una tasa fija: puede ser 0, 0,025% o varios %, por eso se lee de cada pago.
+//       ml_financing_cost: cuotas — el cargo de financiación a cargo del vendedor ("financing_add_on_fee").
+//         El "financing_fee" que paga el comprador (interés de las cuotas) NO es un costo del vendedor.
+//       ml_coupon_cost: cupones que Mercado Libre le cobra de vuelta al vendedor ("coupon_fee"). Si el
+//         cupón lo financia Mercado Libre ("coupon_code", de ML al comprador) no es un costo.
 //   - Solo envíos Flex (self_service):
 //       ml_flex_courier_cost: costo de la entrega con el courier, según el tarifario por zona
 //         (flexTariff.js) — igual para todos los vendedores.
@@ -97,37 +101,58 @@ export async function saveShipmentGeo(shipment) {
   );
 }
 
-// Retención de Ingresos Brutos de una venta: suma de las líneas de impuesto (charges_details type "tax",
-// p. ej. "tax_withholding-santa_fe" o "tax_withholding_collector-iibb_tucuman") de sus pagos
-// aprobados en Mercado Pago. Se pide con el mismo token de ML de la cuenta. null si no se pudo leer
-// el pago (no confirmar un 0 a ciegas); 0 si el pago existe y no tuvo retención.
-export async function getOrderIibb(token, mlOrder) {
+// Clasifica las líneas de cargo (charges_details) de un pago de Mercado Pago. Lo que es del vendedor se
+// reconoce por quién paga (accounts.from === "collector"), no solo por el nombre:
+//   - tax: retención de Ingresos Brutos.
+//   - fee "financing*" pagado por el vendedor: costo de las cuotas. (El "financing_fee" va de payer a mp: lo
+//     paga el comprador.)
+//   - coupon pagado por el vendedor ("coupon_fee"): costo del cupón. (El "coupon_code" va de ml al payer:
+//     lo pone Mercado Libre, no cuesta nada.)
+// Las comisiones (meli_percentage_fee, flat_fee) y el envío (shipping) ya se registran por otro lado.
+export function classifyPaymentCharges(chargesDetails) {
+  const out = { iibb: 0, financing: 0, coupon: 0 };
+  for (const c of chargesDetails || []) {
+    const amount = Number(c.amounts?.original || 0);
+    const sellerPays = c.accounts?.from === "collector";
+    if (c.type === "tax") out.iibb += amount;
+    else if (c.type === "fee" && String(c.name || "").startsWith("financing") && sellerPays) out.financing += amount;
+    else if (c.type === "coupon" && sellerPays) out.coupon += amount;
+  }
+  return out;
+}
+
+// Costos de pago de una venta (IIBB, cuotas, cupones a cargo del vendedor), sumando sus pagos aprobados en
+// Mercado Pago. Se pide con el mismo token de ML de la cuenta. null si no se pudo leer algún pago (no
+// confirmar un 0 a ciegas); 0 en un concepto si el pago existe y no tuvo ese cargo.
+export async function getOrderPaymentCosts(token, mlOrder) {
   const payments = (mlOrder?.payments || []).filter(p => p?.id && p.status === "approved");
   if (payments.length === 0) return null;
-  let total = 0;
+  const total = { iibb: 0, financing: 0, coupon: 0 };
   for (const p of payments) {
     const mp = await authGet(`${MP_API}/v1/payments/${p.id}`, token).catch(() => null);
     if (!mp) return null;
-    total += (mp.charges_details || [])
-      .filter(c => c.type === "tax")
-      .reduce((sum, c) => sum + Number(c.amounts?.original || 0), 0);
+    const c = classifyPaymentCharges(mp.charges_details);
+    total.iibb += c.iibb; total.financing += c.financing; total.coupon += c.coupon;
   }
-  return { paymentId: String(payments[0].id), iibb: round2(total) };
+  return { paymentId: String(payments[0].id), iibb: round2(total.iibb), financing: round2(total.financing), coupon: round2(total.coupon) };
 }
 
-export async function saveOrderIibb(orderId, result) {
+export async function saveOrderPaymentCosts(orderId, result) {
   if (!result) return;
   await pool.query(
-    `UPDATE web_orders SET ml_payment_id = COALESCE(ml_payment_id, $1), ml_iibb_amount = $2 WHERE id = $3`,
-    [result.paymentId, result.iibb, orderId]
+    `UPDATE web_orders
+     SET ml_payment_id = COALESCE(ml_payment_id, $1), ml_iibb_amount = $2, ml_financing_cost = $3, ml_coupon_cost = $4
+     WHERE id = $5`,
+    [result.paymentId, result.iibb, result.financing, result.coupon, orderId]
   );
 }
 
-// Venta nueva (processOrder): registra la retención de IIBB y, si el envío es Flex, zona, costo del
-// courier y bonificación. Cualquier falla se loguea y se sigue: nunca debe impedir registrar la venta.
+// Venta nueva (processOrder): registra los costos de pago (IIBB, cuotas, cupones) y, si el envío es Flex,
+// zona, costo del courier y bonificación. Cualquier falla se loguea y se sigue: nunca debe impedir
+// registrar la venta.
 export async function recordSaleEconomics({ orderId, token, mlOrder, shipment }) {
-  try { await saveOrderIibb(orderId, await getOrderIibb(token, mlOrder)); }
-  catch (err) { console.error(`[ml-flex] no se pudo registrar el IIBB del pedido ${mlOrder?.id}:`, err.message); }
+  try { await saveOrderPaymentCosts(orderId, await getOrderPaymentCosts(token, mlOrder)); }
+  catch (err) { console.error(`[ml-flex] no se pudo registrar los costos de pago del pedido ${mlOrder?.id}:`, err.message); }
 
   try {
     if (shipment?.logistic_type !== "self_service") { if (shipment?.id) await saveShipmentGeo(shipment); return; }
@@ -140,7 +165,8 @@ export async function recordSaleEconomics({ orderId, token, mlOrder, shipment })
 
 // Webhook de envíos: completa lo que la venta no pudo registrar (por ejemplo ventas anteriores a esta
 // función, o costos que ML todavía no tenía calculados al venderse) y, con el envío ya entregado,
-// vuelve a leer la retención de IIBB de cada venta del envío por si Mercado Pago la fijó después.
+// vuelve a leer los costos de pago (IIBB, cuotas, cupones) de cada venta del envío por si Mercado Pago
+// los fijó después de la venta.
 export async function recordShipmentUpdate(token, shipment) {
   if (shipment?.logistic_type === "self_service") {
     const costs = await getShipmentCosts(token, shipment.id).catch(() => null);
@@ -154,6 +180,6 @@ export async function recordShipmentUpdate(token, shipment) {
   );
   for (const o of rows) {
     const mlOrder = await authGet(`${ML_API}/orders/${o.ml_order_id}`, token).catch(() => null);
-    await saveOrderIibb(o.id, await getOrderIibb(token, mlOrder).catch(() => null));
+    await saveOrderPaymentCosts(o.id, await getOrderPaymentCosts(token, mlOrder).catch(() => null));
   }
 }

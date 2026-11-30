@@ -4,6 +4,7 @@ import * as svc from "./mlService.js";
 import { getValidToken } from "./mlTokenService.js";
 import * as listingSvc from "./mlListingService.js";
 import { recordSaleEconomics, recordShipmentUpdate } from "./mlFlexService.js";
+import { packUnits } from "./mlPacks.js";
 import { getCotizacion } from "../payouts/payoutsRepository.js";
 import { getSellerPlatformPct, shownCostWithOverride } from "../utils/pricing.js";
 import { getSellerPlan } from "../utils/sellerPlan.js";
@@ -227,6 +228,7 @@ export async function processOrder(conn, order) {
           productId: cp.product_id, name: cp.name, quantity: qty, unitPrice, sellerStockUsed: reserveUsed,
           mlItemId: item.item.id, variantLabel, permalink, matchMethod,
           mlSaleFee: saleFee,
+          unitCost: productUnitCost,
         });
       }
     } else {
@@ -237,13 +239,19 @@ export async function processOrder(conn, order) {
       const product = rows[0];
       if (!product) continue;
       const unitCost = shownCostWithOverride(product.costo_usd, cotizacion, platformPct, planId, markupPct);
-      const reserveUsed = await tryUseSellerStock(conn.seller_id, product.product_id, item.quantity);
-      const chargeableQty = item.quantity - reserveUsed;
+      // Publicación pack (ej. x2, ver mlPacks.js): cada venta lleva N unidades del producto — se reserva
+      // stock y se cuenta el costo de todas, no de una sola.
+      const unitsSold = item.quantity * packUnits(item.item.id);
+      const reserveUsed = await tryUseSellerStock(conn.seller_id, product.product_id, unitsSold);
+      const chargeableQty = unitsSold - reserveUsed;
       costTotal += unitCost * chargeableQty;
       items.push({
         productId: product.product_id, name: product.name, quantity: item.quantity, unitPrice: item.unit_price, sellerStockUsed: reserveUsed,
         mlItemId: item.item.id, variantLabel, permalink, matchMethod,
         mlSaleFee: item.sale_fee,
+        // Costo congelado de esta venta (por unidad vendida: en un pack, el del pack entero) — con la cotización de HOY,
+        // para que el detalle del pedido no cambie nunca más aunque después cambie el costo del producto o el dólar.
+        unitCost: unitCost * packUnits(item.item.id),
       });
     }
   }
@@ -312,11 +320,12 @@ export async function processOrder(conn, order) {
   for (const item of items) {
     await pool.query(
       `INSERT INTO web_order_items
-         (web_order_id, product_id, name, quantity, unit_price, ml_item_id, ml_variant_label, ml_permalink, ml_match_method, ml_sale_fee)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+         (web_order_id, product_id, name, quantity, unit_price, ml_item_id, ml_variant_label, ml_permalink, ml_match_method, ml_sale_fee, unit_cost)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
       [webOrderId, item.productId, item.name, item.quantity, item.unitPrice,
        item.mlItemId || null, item.variantLabel || null, item.permalink || null, item.matchMethod || null,
-       item.mlSaleFee != null ? Number(item.mlSaleFee) : null]
+       item.mlSaleFee != null ? Number(item.mlSaleFee) : null,
+       item.unitCost != null ? Math.round(item.unitCost * 100) / 100 : null]
     );
     if (item.sellerStockUsed > 0) {
       await markItemSellerStock(webOrderId, item.productId, item.sellerStockUsed);

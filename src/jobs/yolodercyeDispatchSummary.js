@@ -27,6 +27,7 @@ import { baseLayout } from "../email/buyerEmails.js";
 import * as mlSvc from "../ml/mlService.js";
 import { getValidToken } from "../ml/mlTokenService.js";
 import * as adminRepo from "../admin/adminRepository.js";
+import { PACK_UNITS } from "../ml/mlPacks.js";
 
 const SELLER_EMAIL = "yolodercye@gmail.com";
 const TZ           = "America/Argentina/Buenos_Aires";
@@ -44,13 +45,6 @@ const CORTE_MANANA_ART = "09:00";               // el mail de la tarde cuenta lo
 const SHIPMENT_STATUS_DONE = new Set(["cancelled", "shipped", "delivered", "not_delivered", "returned"]);
 // Estados de envío que no son una venta que se concretó (el pedido nunca va a llegar a destino).
 const SHIPMENT_STATUS_VOID = new Set(["cancelled", "not_delivered", "returned"]);
-
-// Publicaciones que se venden como pack pero en Ventaz están vinculadas al producto suelto: cada
-// unidad vendida de la publicación son N unidades del producto. Solo cuenta para estos mails (no
-// toca stock, costos ni deuda). Clave: ml_item_id de la publicación; valor: unidades por venta.
-const PACK_UNITS = {
-  MLA2230394081: 2, // "Luz led pared recargable rgb sensor ... x2" → LAMPARA DE PARED DOBLE CON SENSOR RGB (SD-01)
-};
 
 const argDay = (date) => (date ? new Date(date).toLocaleDateString("en-CA", { timeZone: TZ }) : null);
 

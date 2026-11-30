@@ -95,7 +95,7 @@ export async function getMonthlySummary(sellerId, monthsBack = 12) {
   }
 
   return monthKeys.map(monthKey => {
-    const sales = salesByMonth.get(monthKey) || { revenue: 0, productCost: 0, shippingCost: 0, mlCommission: 0, flexBonus: 0, flexCourierCost: 0, iibbAmount: 0 };
+    const sales = salesByMonth.get(monthKey) || { revenue: 0, productCost: 0, shippingCost: 0, mlCommission: 0, flexBonus: 0, flexCourierCost: 0, iibbAmount: 0, financingCost: 0, couponCost: 0 };
     const entry = entriesByMonth.get(monthKey) || { advertising: 0, fixedCosts: 0 };
     const autoAdvertising = adCostByMonth.get(monthKey);
     // El dato real de ML siempre gana cuando está disponible — la carga manual de ese mes queda
@@ -104,11 +104,11 @@ export async function getMonthlySummary(sellerId, monthsBack = 12) {
     const advertising = autoAdvertising != null ? autoAdvertising : entry.advertising;
 
     // Ganancia bruta: solo lo que la propia operación de Mercado Libre determina (facturación
-    // menos costo de producto, comisión real de ML y envío que absorbe el vendedor, más la
-    // bonificación que ML paga por los envíos Flex y menos el courier de esos envíos cuando lo
-    // absorbe Ventaz) — todos datos reales de la API de ML, nunca estimados.
+    // menos costo de producto, comisión real de ML, cuotas y cupones a cargo del vendedor y envío que
+    // absorbe el vendedor, más la bonificación que ML paga por los envíos Flex y menos el courier de esos
+    // envíos) — todos datos reales de la API de ML y de Mercado Pago, nunca estimados.
     const grossProfit = sales.revenue - sales.productCost - sales.mlCommission - sales.shippingCost
-      + sales.flexBonus - sales.flexCourierCost;
+      + sales.flexBonus - sales.flexCourierCost - sales.financingCost - sales.couponCost;
     // Ganancia neta: le resta encima publicidad (automática si está disponible, manual si no),
     // Ingresos Brutos y gastos fijos (manual — Mercado Libre nunca los va a reportar).
     // Ingresos Brutos es SIEMPRE automático: la suma de las retenciones que Mercado Pago descontó en
@@ -124,6 +124,8 @@ export async function getMonthlySummary(sellerId, monthsBack = 12) {
       shippingCost:     sales.shippingCost,
       flexBonus:        sales.flexBonus,
       flexCourierCost:  sales.flexCourierCost,
+      financingCost:    sales.financingCost,
+      couponCost:       sales.couponCost,
       grossProfit,
       advertising,
       advertisingSource: autoAdvertising != null ? "ml" : "manual",
@@ -208,13 +210,14 @@ export async function getRangeSummary(sellerId, fromInput, toInput) {
   const isFullMonths = months.every(m => m.overlapDays === m.daysInMonth);
 
   const grossProfit = sales.revenue - sales.productCost - sales.mlCommission - sales.shippingCost
-    + sales.flexBonus - sales.flexCourierCost;
+    + sales.flexBonus - sales.flexCourierCost - sales.financingCost - sales.couponCost;
   const netProfit = grossProfit - advertising - grossReceiptsTax - fixedCosts;
 
   return {
     from, to,
     revenue: sales.revenue, productCost: sales.productCost, mlCommission: sales.mlCommission, shippingCost: sales.shippingCost,
     flexBonus: sales.flexBonus, flexCourierCost: sales.flexCourierCost,
+    financingCost: sales.financingCost, couponCost: sales.couponCost,
     grossProfit,
     advertising, advertisingSource,
     grossReceiptsTax, fixedCosts,

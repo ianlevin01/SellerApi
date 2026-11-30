@@ -8,6 +8,7 @@ import { signKey, signKeys }       from "../utils/s3Client.js";
 import { transporter }       from "../config/mailer.js";
 import { sendOrderReceived } from "../email/buyerEmails.js";
 import { getSellerPlatformPct, calcShownCost, shownCostWithOverride } from "../utils/pricing.js";
+import { packUnits } from "../ml/mlPacks.js";
 import { getSellerPlan, getPlanStoreLimit }    from "../utils/sellerPlan.js";
 import { getValidToken } from "../ml/mlTokenService.js";
 import * as mlSvc from "../ml/mlService.js";
@@ -339,7 +340,7 @@ async function backfillMissingMlFinancials(sellerId, orders) {
 // costUsdByProduct: Map precomputada (product_id -> costo_usd) para TODOS los product_id de
 // items sin unit_cost en este lote — antes se pedía uno por uno con un await adentro del loop
 // (storeRepository.getCostUsdForProduct por ítem): con varios cientos de pedidos de Mercado
-// Libre (que NUNCA tienen unit_cost, ver comentario abajo) esto era un N+1 real, cientos de
+// Libre (que antes no tenían unit_cost, ver comentario abajo) esto era un N+1 real, cientos de
 // consultas secuenciales a la base en cada carga de "Mis pedidos" — la causa más grande de que
 // la pantalla fuera lenta, más todavía que la paginación en sí.
 async function computeGanancia(orders, { planId, orderPlatformPct, cotizacion, costUsdByProduct, mlCostMarkupPct }) {
@@ -353,17 +354,21 @@ async function computeGanancia(orders, { planId, orderPlatformPct, cotizacion, c
 
       let baseCost;
       if (item.unit_cost != null) {
-        // Costo bloqueado al momento del checkout — mismo valor que usa payoutsService
+        // Costo bloqueado al momento del checkout — mismo valor que usa payoutsService (en una venta de
+        // pack de Mercado Libre es el costo de TODO el pack, ver mlPacks.js)
         baseCost = Number(item.unit_cost);
       } else {
-        // Fallback para órdenes sin unit_cost (anteriores a migración 018, y TODAS las de
-        // Mercado Libre — el webhook nunca guarda unit_cost, ver mlWebhookController). Para ML
-        // se respeta el override puntual de costo de la cuenta (ml_cost_markup_pct) si tiene uno
+        // Fallback para órdenes sin unit_cost (anteriores a migración 018; las de Mercado Libre lo
+        // tienen desde que el webhook lo guarda al vender, ver mlWebhookController — acá quedan solo
+        // las que esperan que se les asigne un producto). Para ML se respeta el override puntual de
+        // costo de la cuenta (ml_cost_markup_pct) si tiene uno
         // — mismo criterio que el cobro real que hace el webhook y que getPriceFloor.
         const costUsd = costUsdByProduct.get(item.product_id) || 0;
         baseCost = isMl
           ? shownCostWithOverride(costUsd, cotizacion, 30, planId, mlCostMarkupPct)
           : calcShownCost(costUsd, cotizacion, 30, planId);
+        // Publicación pack (ej. x2): cada venta lleva N unidades del producto, se cuesta el pack entero.
+        if (isMl) baseCost *= packUnits(item.ml_item_id);
       }
 
       // baseCost está calculado con tier 30%. Ecommerce lo reescala al tramo real acumulado
@@ -395,9 +400,13 @@ async function computeGanancia(orders, { planId, orderPlatformPct, cotizacion, c
     const envioFlex        = isMl && order.ml_flex_courier_cost != null ? Number(order.ml_flex_courier_cost) : null;
     const bonificacionFlex = isMl && order.ml_flex_bonus        != null ? Number(order.ml_flex_bonus)        : null;
     const iibbMl           = isMl && order.ml_iibb_amount       != null ? Number(order.ml_iibb_amount)       : null;
+    // Cuotas (financiación a cargo del vendedor) y cupones que Mercado Libre le cobra de vuelta — los
+    // cupones que financia Mercado Libre no figuran (no cuestan nada).
+    const cuotasMl         = isMl && order.ml_financing_cost    != null ? Number(order.ml_financing_cost)    : null;
+    const cuponMl          = isMl && order.ml_coupon_cost       != null ? Number(order.ml_coupon_cost)       : null;
 
     const gananciaNeta = ganancia_producto - freeShippingAbsorbed - comisionMl - (envioGratisMl || 0)
-      - (envioFlex || 0) + (bonificacionFlex || 0) - (iibbMl || 0);
+      - (envioFlex || 0) + (bonificacionFlex || 0) - (iibbMl || 0) - (cuotasMl || 0) - (cuponMl || 0);
     // En Mercado Libre la ganancia es exacta, así que una venta con pérdida se muestra negativa — salvo
     // que algún artículo no tenga producto asignado todavía (se desconoce su costo y el número no
     // significaría nada): ahí, como en ecommerce, el piso sigue en 0.
@@ -406,7 +415,7 @@ async function computeGanancia(orders, { planId, orderPlatformPct, cotizacion, c
 
     return {
       ...order, ganancia_vendedor, costo_producto, comision_ml: comisionMl, envio_gratis_ml: envioGratisMl,
-      envio_flex: envioFlex, bonificacion_flex: bonificacionFlex, iibb_ml: iibbMl,
+      envio_flex: envioFlex, bonificacion_flex: bonificacionFlex, iibb_ml: iibbMl, cuotas_ml: cuotasMl, cupon_ml: cuponMl,
     };
   });
 }
