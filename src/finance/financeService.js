@@ -95,8 +95,8 @@ export async function getMonthlySummary(sellerId, monthsBack = 12) {
   }
 
   return monthKeys.map(monthKey => {
-    const sales = salesByMonth.get(monthKey) || { revenue: 0, productCost: 0, shippingCost: 0, mlCommission: 0, flexBonus: 0, flexCourierCost: 0, iibbAmount: 0, iibbRecorded: 0 };
-    const entry = entriesByMonth.get(monthKey) || { advertising: 0, grossReceiptsTax: 0, fixedCosts: 0 };
+    const sales = salesByMonth.get(monthKey) || { revenue: 0, productCost: 0, shippingCost: 0, mlCommission: 0, flexBonus: 0, flexCourierCost: 0, iibbAmount: 0 };
+    const entry = entriesByMonth.get(monthKey) || { advertising: 0, fixedCosts: 0 };
     const autoAdvertising = adCostByMonth.get(monthKey);
     // El dato real de ML siempre gana cuando está disponible — la carga manual de ese mes queda
     // guardada igual (no se borra, ver financeRepository), por si el día de mañana Product Ads
@@ -110,12 +110,10 @@ export async function getMonthlySummary(sellerId, monthsBack = 12) {
     const grossProfit = sales.revenue - sales.productCost - sales.mlCommission - sales.shippingCost
       + sales.flexBonus - sales.flexCourierCost;
     // Ganancia neta: le resta encima publicidad (automática si está disponible, manual si no),
-    // Ingresos Brutos y gastos fijos — estos dos últimos Mercado Libre nunca los va a reportar.
-    // Ingresos Brutos: si las ventas del mes ya traen la retención real de Mercado Pago (se registra por
-    // venta, ver mlFlexService), esa es la cifra y la carga manual de ese mes se ignora (sigue guardada,
-    // por si hace falta); recién sin ningún dato real se usa lo que cargó el vendedor.
-    const iibbAuto = sales.iibbRecorded > 0;
-    const grossReceiptsTax = iibbAuto ? sales.iibbAmount : entry.grossReceiptsTax;
+    // Ingresos Brutos y gastos fijos (manual — Mercado Libre nunca los va a reportar).
+    // Ingresos Brutos es SIEMPRE automático: la suma de las retenciones que Mercado Pago descontó en
+    // cada venta del mes (se registra por venta, ver mlFlexService) — ya no se carga a mano.
+    const grossReceiptsTax = sales.iibbAmount;
     const netProfit = grossProfit - advertising - grossReceiptsTax - entry.fixedCosts;
 
     return {
@@ -130,8 +128,6 @@ export async function getMonthlySummary(sellerId, monthsBack = 12) {
       advertising,
       advertisingSource: autoAdvertising != null ? "ml" : "manual",
       grossReceiptsTax,
-      grossReceiptsTaxSource: iibbAuto ? "auto" : "manual",
-      grossReceiptsTaxManual: entry.grossReceiptsTax, // lo que cargó a mano, para editarlo aunque el mes tenga dato automático
       fixedCosts:        entry.fixedCosts,
       netProfit,
     };
@@ -198,20 +194,17 @@ export async function getRangeSummary(sellerId, fromInput, toInput) {
     adsExact = false;
   }
 
-  let manualGrossReceiptsTax = 0, fixedCosts = 0;
+  let fixedCosts = 0;
   for (const { monthKey, overlapDays, daysInMonth } of months) {
-    const entry = entriesByMonth.get(monthKey) || { advertising: 0, grossReceiptsTax: 0, fixedCosts: 0 };
+    const entry = entriesByMonth.get(monthKey) || { advertising: 0, fixedCosts: 0 };
     const fraction = overlapDays / daysInMonth;
     if (!adsExact) advertising += entry.advertising * fraction;
-    manualGrossReceiptsTax += entry.grossReceiptsTax * fraction;
     fixedCosts += entry.fixedCosts * fraction;
   }
-  // Ingresos Brutos real (retención de Mercado Pago por venta) si el rango ya la tiene registrada; si no,
-  // lo cargado a mano (prorrateado).
-  const iibbAuto = sales.iibbRecorded > 0;
-  const grossReceiptsTax = iibbAuto ? sales.iibbAmount : manualGrossReceiptsTax;
+  // Ingresos Brutos: la retención real de Mercado Pago de las ventas del rango, exacta (nada que prorratear).
+  const grossReceiptsTax = sales.iibbAmount;
   // El rango cubre el mes completo para todos los meses involucrados → el prorrateo de
-  // Ingresos Brutos/gastos fijos coincide exactamente con lo cargado, no es una aproximación.
+  // gastos fijos coincide exactamente con lo cargado, no es una aproximación.
   const isFullMonths = months.every(m => m.overlapDays === m.daysInMonth);
 
   const grossProfit = sales.revenue - sales.productCost - sales.mlCommission - sales.shippingCost
@@ -225,10 +218,9 @@ export async function getRangeSummary(sellerId, fromInput, toInput) {
     grossProfit,
     advertising, advertisingSource,
     grossReceiptsTax, fixedCosts,
-    grossReceiptsTaxSource: iibbAuto ? "auto" : "manual",
     netProfit,
-    // true si Ingresos Brutos/gastos fijos son el monto exacto cargado (el rango cubre meses
-    // completos); false si se prorratearon por abarcar solo una parte de algún mes.
+    // true si los gastos fijos son el monto exacto cargado (el rango cubre meses completos); false
+    // si se prorratearon por abarcar solo una parte de algún mes.
     isManualExact: isFullMonths,
   };
 }
@@ -245,11 +237,10 @@ function toNonNegativeNumber(value, fieldLabel) {
 
 const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
-export async function setMonthlyEntry(sellerId, monthKey, { advertising, grossReceiptsTax, fixedCosts }) {
+export async function setMonthlyEntry(sellerId, monthKey, { advertising, fixedCosts }) {
   if (!MONTH_KEY_RE.test(monthKey)) { const e = new Error("month key inválido"); e.status = 400; throw e; }
   await financeRepository.upsertEntry(sellerId, monthKey, {
     advertising:      toNonNegativeNumber(advertising, "Publicidad"),
-    grossReceiptsTax: toNonNegativeNumber(grossReceiptsTax, "Ingresos Brutos"),
     fixedCosts:       toNonNegativeNumber(fixedCosts, "Gastos fijos"),
   });
 }

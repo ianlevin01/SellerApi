@@ -1,7 +1,8 @@
 // src/finance/financeRepository.js — carga manual de gastos que Mercado Libre nunca va a poder
-// reportar (Ingresos Brutos, gastos fijos del negocio) o que todavía no confirmamos que la API
-// exponga (publicidad, ver financeService.js). Los datos reales de venta viven en
-// mlStatsRepository.getMonthlyFinanceBreakdown, no acá.
+// reportar (gastos fijos del negocio) o que no siempre expone (publicidad, ver financeService.js).
+// Los datos reales de venta, incluidos los Ingresos Brutos retenidos por Mercado Pago, viven en
+// mlStatsRepository.getMonthlyFinanceBreakdown, no acá (gross_receipts_tax_ars quedó sin uso: antes
+// se cargaba a mano).
 import pool from "../database/db.js";
 
 export async function getEntries(sellerId, monthKeys) {
@@ -19,12 +20,12 @@ export async function getEntries(sellerId, monthKeys) {
   }));
 }
 
-export async function upsertEntry(sellerId, monthKey, { advertising, grossReceiptsTax, fixedCosts }) {
+export async function upsertEntry(sellerId, monthKey, { advertising, fixedCosts }) {
   await pool.query(
     `INSERT INTO seller_monthly_finance (seller_id, month_key, advertising_ars, gross_receipts_tax_ars, fixed_costs_ars)
-     VALUES ($1, $2, $3, $4, $5)
+     VALUES ($1, $2, $3, 0, $4)
      ON CONFLICT (seller_id, month_key) DO UPDATE SET
-       advertising_ars = $3, gross_receipts_tax_ars = $4, fixed_costs_ars = $5, updated_at = now()`,
-    [sellerId, monthKey, advertising, grossReceiptsTax, fixedCosts]
+       advertising_ars = $3, fixed_costs_ars = $4, updated_at = now()`,
+    [sellerId, monthKey, advertising, fixedCosts]
   );
 }

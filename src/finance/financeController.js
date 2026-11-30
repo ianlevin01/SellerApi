@@ -26,8 +26,9 @@ export async function getRangeSummary(req, res) {
 
 export async function setMonthlyEntry(req, res) {
   try {
-    const { advertising, grossReceiptsTax, fixedCosts } = req.body;
-    await financeService.setMonthlyEntry(req.seller.id, req.params.monthKey, { advertising, grossReceiptsTax, fixedCosts });
+    // Ingresos Brutos ya no se carga: es automático (ver financeService.getMonthlySummary).
+    const { advertising, fixedCosts } = req.body;
+    await financeService.setMonthlyEntry(req.seller.id, req.params.monthKey, { advertising, fixedCosts });
     return res.json({ message: "Guardado" });
   } catch (err) { handleError(res, err); }
 }
