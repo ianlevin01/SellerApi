@@ -68,7 +68,7 @@ export async function searchProductsForCalculator(sellerId, search) {
 
 async function getProductForListing(productId) {
   const { rows } = await pool.query(
-    `SELECT p.id, p.name, p.description, p.costo_usd, p.weight_grams, p.volume_cm3,
+    `SELECT p.id, p.code, p.name, p.description, p.costo_usd, p.weight_grams, p.volume_cm3,
             GREATEST(0, COALESCE((SELECT SUM(s.quantity) FROM stock s WHERE s.product_id = p.id AND ${stockCounts("s")}), 0)
               - COALESCE(p.stock_reserva, 0)) AS available_stock
      FROM products p WHERE p.id = $1 AND p.active = true`,
@@ -438,6 +438,25 @@ async function ensureInstallmentTags(token, mlItemId, requestedTags) {
   return !!fresh?.tags?.includes(requestedTag);
 }
 
+// Deja el código del producto de Ventaz como SKU (atributo SELLER_SKU) de la publicación recién
+// creada — así el vendedor la identifica por el mismo código en Mercado Libre y en Ventaz. Se
+// hace con un PUT aparte, DESPUÉS de crear el ítem, y sin lanzar: un SKU que no se pudo cargar
+// nunca tiene que tirar abajo una publicación que ya existe (se puede cargar a mano después).
+// PUT con solo ese atributo no toca el resto (probado en vivo contra publicaciones reales). Si el
+// vendedor ya mandó su propio SELLER_SKU entre los atributos de la publicación, se respeta.
+export async function ensureSellerSku(token, mlItemId, code, attributes = []) {
+  const sku = String(code ?? "").trim();
+  if (!sku) return false;
+  if (attributes.some(a => a.id === "SELLER_SKU" && String(a.value_name ?? "").trim())) return false;
+  try {
+    await svc.updateItem(token, mlItemId, { attributes: [{ id: "SELLER_SKU", value_name: sku }] });
+    return true;
+  } catch (err) {
+    console.warn(`[ml] no se pudo cargar el SKU "${sku}" en ${mlItemId}:`, err.message);
+    return false;
+  }
+}
+
 // shippingFreeUsed viaja en el resultado porque el reintento de más abajo puede terminar
 // publicando con un envío gratis distinto al que pidió el vendedor — sin esto, lo que
 // guardamos en nuestra base quedaría desincronizado de lo que realmente tiene la publicación
@@ -595,6 +614,7 @@ export async function publishProduct(sellerId, productId, config) {
     listingTypeId: config.listingTypeId || "gold_special",
     tags: config.installmentTags || [],
   });
+  await ensureSellerSku(token, item.mlItemId, product.code, attributes);
 
   const listing = await repo.createListing(sellerId, {
     productId, mlItemId: item.mlItemId, permalink: item.permalink,
@@ -655,6 +675,7 @@ export async function publishCatalogProduct(sellerId, productId, config) {
     tags: config.installmentTags || [],
     attributes: config.attributes || [],
   }, { create: svc.createCatalogItem });
+  await ensureSellerSku(token, item.mlItemId, product.code, config.attributes || []);
 
   const listing = await repo.createListing(sellerId, {
     productId, mlItemId: item.mlItemId, permalink: item.permalink,
@@ -850,6 +871,7 @@ export async function addVariantsToListing(sellerId, mlItemId, config) {
         description: product.description, pictures, dimensions, attributes,
         shippingFree: !!root.shipping_free, listingTypeId: "gold_special",
       });
+      await ensureSellerSku(token, item.mlItemId, product.code, attributes);
 
       if (!familyId) familyId = item.familyId;
 
