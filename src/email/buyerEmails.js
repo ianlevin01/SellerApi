@@ -1342,3 +1342,71 @@ export async function sendMlClaimNotification(sellerEmail, { itemTitle, claimRea
   }
 }
 
+export async function sendMlReturnNotification(sellerEmail, { amount, mlOrderId, credited }) {
+  const PANEL_URL = process.env.SELLER_APP_URL || "https://ventaz.com.ar";
+  const html = baseLayout(`
+    <h2 style="margin:0 0 12px;font-size:20px;color:${BRAND_D}">Devolución en Mercado Libre</h2>
+    <p style="margin:0 0 16px;font-size:14px;color:#374151">
+      Se registró una devolución del pedido #${mlOrderId}.
+      ${credited
+        ? `Te acreditamos ${fmt(amount)} como saldo disponible en Ventaz — Mercado Libre, para tu próximo cobro.`
+        : `Esa venta todavía no se te había cobrado, así que directamente no se te va a cobrar.`}
+    </p>
+    <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
+      <a href="${PANEL_URL}/mercado-libre" style="display:inline-block;background:${BRAND};color:#fff;font-size:14px;font-weight:700;text-decoration:none;padding:12px 28px;border-radius:9px">
+        Ver mi saldo →
+      </a>
+    </td></tr></table>
+  `);
+  try {
+    await transporter.sendMail({ from: FROM, to: sellerEmail, subject: "↩️ Devolución en Mercado Libre", html });
+  } catch (err) {
+    console.error("[email] sendMlReturnNotification error:", err.message);
+  }
+}
+
+// A diferencia de sendMlReturnNotification (el comprador recibió el producto y lo devolvió),
+// acá el pedido se canceló antes de concretarse — nunca hubo una entrega que "devolver". Mismo
+// mecanismo de reversión de deuda que una devolución, pero el texto tiene que decir lo que
+// realmente pasó para no confundir al vendedor.
+export async function sendMlCancelledOrderNotification(sellerEmail, { amount, mlOrderId, credited }) {
+  const PANEL_URL = process.env.SELLER_APP_URL || "https://ventaz.com.ar";
+  const html = baseLayout(`
+    <h2 style="margin:0 0 12px;font-size:20px;color:${BRAND_D}">Se canceló una venta de Mercado Libre</h2>
+    <p style="margin:0 0 16px;font-size:14px;color:#374151">
+      El pedido #${mlOrderId} se canceló y no se concretó la venta.
+      ${credited
+        ? `Ya te habíamos cobrado el costo de ese producto — te acreditamos ${fmt(amount)} como saldo disponible en Ventaz — Mercado Libre, para tu próximo cobro.`
+        : `Esa venta todavía no se te había cobrado, así que directamente no se te va a cobrar.`}
+    </p>
+    <table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
+      <a href="${PANEL_URL}/mercado-libre" style="display:inline-block;background:${BRAND};color:#fff;font-size:14px;font-weight:700;text-decoration:none;padding:12px 28px;border-radius:9px">
+        Ver mi saldo →
+      </a>
+    </td></tr></table>
+  `);
+  try {
+    await transporter.sendMail({ from: FROM, to: sellerEmail, subject: "✖️ Se canceló una venta de Mercado Libre", html });
+  } catch (err) {
+    console.error("[email] sendMlCancelledOrderNotification error:", err.message);
+  }
+}
+
+// Reembolso PARCIAL de una venta de ML — a diferencia de una devolución total, acá todavía no
+// podemos saber ni revertir automáticamente el monto exacto (ver mlReturnsService.handleClaimEvent),
+// así que esto es un aviso para que el vendedor lo revise a mano, no una confirmación de saldo.
+export async function sendMlPartialRefundNotification(sellerEmail, { mlOrderId, claimId }) {
+  const html = baseLayout(`
+    <h2 style="margin:0 0 12px;font-size:20px;color:#dc2626">Reembolso parcial en Mercado Libre</h2>
+    <p style="margin:0 0 16px;font-size:14px;color:#374151">
+      El pedido #${mlOrderId} tuvo un reembolso parcial al comprador (reclamo ${claimId}).
+      Todavía no podemos calcular automáticamente cuánto se reembolsó, así que no ajustamos tu saldo solos —
+      revisá el reclamo desde tu cuenta de Mercado Libre para confirmar el monto.
+    </p>
+  `);
+  try {
+    await transporter.sendMail({ from: FROM, to: sellerEmail, subject: "⚠️ Reembolso parcial en Mercado Libre — revisar a mano", html });
+  } catch (err) {
+    console.error("[email] sendMlPartialRefundNotification error:", err.message);
+  }
+}

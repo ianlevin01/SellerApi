@@ -10,6 +10,7 @@ import { getSellerPlatformPct, shownCostWithOverride } from "../utils/pricing.js
 import { getSellerPlan } from "../utils/sellerPlan.js";
 import { sendMlSaleNotification, sendMlQuestionNotification, sendMlQuestionNeedsHumanNotification, sendMlClaimNotification } from "../email/buyerEmails.js";
 import { tryUseSellerStock, markItemSellerStock } from "../purchase/purchaseRepository.js";
+import { handleOrderCancelled, handleClaimEvent, queueShippedCancellationForReview } from "./mlReturnsService.js";
 import * as questionsRepo from "./mlQuestionsRepository.js";
 import { answerBuyerQuestion } from "../products/productAiService.js";
 
@@ -80,7 +81,8 @@ export async function handleWebhook(req, res) {
       case "orders_v2":  await handleOrder(conn, resource);   break;
       case "items":      await handleItem(conn, resource);    break;
       case "questions":  await handleQuestion(conn, resource); break;
-      case "claims":     await handleClaim(conn, resource);   break;
+      case "claims":        await handleClaim(conn, resource); break;
+      case "post_purchase": await handleClaim(conn, resource); break;
       case "shipments":  await handleShipmentUpdate(conn, resource); break;
       case "public_offers": /* ofertas relámpago — TODO fase 2 */ break;
       default: break;
@@ -146,7 +148,15 @@ export async function processOrder(conn, order) {
      RETURNING id`,
     [conn.seller_id, String(order.id)]
   );
-  if (!claimed[0]) return; // ya procesado (o procesándose en este mismo instante) por otra notificación
+  if (!claimed[0]) {
+    // Pedido ya procesado antes — ACÁ es donde llegan todas las notificaciones posteriores de
+    // orders_v2 del mismo pedido (cambios de envío, entregas, y también cancelaciones). A
+    // propósito se ignora todo excepto una transición real a cancelado: aceptar cualquier otra
+    // notificación acá arriesgaba exactamente los problemas que esta guarda evitaba antes
+    // (notificaciones de más, re-procesar una venta, etc.) — ver handleExistingOrderUpdate.
+    await handleExistingOrderUpdate(order);
+    return;
+  }
   const webOrderId = claimed[0].id;
 
   // Necesario acá (no solo en handleOrder) para resolver ítems sin match y para consultar el
@@ -342,6 +352,65 @@ export async function processOrder(conn, order) {
   // de ML — se registran con la venta, junto con el resto de sus costos (ver mlFlexService). Va al
   // final, con la venta ya completa guardada: nunca puede dejar un pedido a medio registrar.
   await recordSaleEconomics({ orderId: webOrderId, token, mlOrder: order, shipment: mlShipment });
+}
+
+// Notificación de orders_v2 de un pedido que Ventaz YA había procesado antes. La inmensa
+// mayoría de estas no requieren ninguna acción (cambios de envío que ya cubre el topic
+// "shipments" aparte, entregas, etc.) — a propósito solo se actúa sobre una transición real a
+// cancelado, y se ignora cualquier otra cosa, tal cual se decidió: mejor dejar pasar algo que no
+// se pudo reaccionar a tiempo que arriesgar volver a abrir la puerta a los problemas que esta
+// guarda ya evitaba (notificaciones de más, reprocesar una venta).
+//
+// Reembolsos PARCIALES (order.status === "partially_refunded") quedan afuera a propósito: no es
+// "todo o nada" como una cancelación — hay que saber cuánto se devolvió realmente para revertir
+// la porción correcta de deuda, y eso requiere diseñar esa lógica aparte. Por ahora solo se
+// loguea para poder revisarlos a mano.
+async function handleExistingOrderUpdate(order) {
+  if (order.status === "partially_refunded") {
+    console.warn(`[ml-webhook] pedido ${order.id} tiene un reembolso parcial — no se revierte automático todavía, revisar a mano.`);
+    return;
+  }
+  if (order.status !== "cancelled") return;
+
+  const { rows } = await pool.query(
+    `SELECT id, seller_id, color, ml_cost_amount, ml_charge_status, return_review_status, ml_dispatched_at
+     FROM web_orders WHERE ml_order_id = $1 AND channel = 'mercadolibre'`,
+    [String(order.id)]
+  );
+  const row = rows[0];
+  if (!row) return;
+  if (row.color === "cancelled" || row.color === "refunded") return; // ya se había procesado esta cancelación
+  // Ya tiene una devolución en revisión (o resuelta) por el reclamo: esa revisión es la que decide la plata,
+  // acreditar también la cancelación sería acreditar el mismo costo dos veces.
+  if (row.return_review_status) return;
+
+  if (!Number(row.ml_cost_amount)) {
+    // No se había generado deuda (ítem sin producto asignado, costo $0) — alcanza con sacarlo
+    // de "venta confirmada" para que deje de contar en facturación/ganancia, no hay plata que
+    // revertir en la billetera.
+    await pool.query(`UPDATE web_orders SET color = 'cancelled' WHERE id = $1`, [row.id]);
+    return;
+  }
+
+  if (row.ml_dispatched_at) {
+    // El paquete ya había salido de nuestro depósito (se entregó y Mercado Libre reembolsó al comprador, o el
+    // envío no llegó): el producto puede no haber vuelto, así que se revisa antes de devolver el costo.
+    await queueShippedCancellationForReview({
+      sellerId:   row.seller_id,
+      webOrderId: row.id,
+      mlOrderId:  String(order.id),
+      amount:     Number(row.ml_cost_amount),
+    });
+    return;
+  }
+
+  await handleOrderCancelled({
+    sellerId:   row.seller_id,
+    webOrderId: row.id,
+    mlOrderId:  String(order.id),
+    amount:     Number(row.ml_cost_amount),
+    wasCharged: row.ml_charge_status !== "pending",
+  });
 }
 
 async function handleItem(conn, resourcePath) {
@@ -544,10 +613,18 @@ async function escalateToHuman({ sellerId, questionRowId, mlItemId, questionText
   }
 }
 
-async function handleClaim(conn) {
+// Confirmado con developers de ML (18/10): el topic real es "post_purchase" (acciones
+// claims/claims_actions) — "claims" a secas queda como alias por si alguna cuenta vieja todavía
+// lo manda así. El resource llega como ".../post-purchase/v1/claims/$CLAIM_ID" (o variantes),
+// el claim id es siempre el último segmento del path.
+async function handleClaim(conn, resourcePath) {
   const sellerEmail = await pool.query(`SELECT email FROM sellers WHERE id = $1`, [conn.seller_id])
     .then(r => r.rows[0]?.email);
   if (sellerEmail) {
     sendMlClaimNotification(sellerEmail, {}).catch(() => {});
   }
+
+  const claimId = String(resourcePath || "").split("/").filter(Boolean).pop();
+  if (!claimId) return;
+  await handleClaimEvent(conn, claimId);
 }

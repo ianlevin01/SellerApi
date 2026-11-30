@@ -424,10 +424,16 @@ export async function getListingsBySeller(sellerId) {
             -- publicación, filtrar por product_id sumaba las ventas de TODAS esas publicaciones
             -- en cada una de ellas (confirmado con datos reales: un producto con 6 publicaciones
             -- mostraba el total de las 6 en cada una, en vez del número real de cada una).
+            -- Mismo filtro de color que net_revenue_total de abajo — antes no lo tenía, así que
+            -- un pedido cancelado/rechazado sumaba acá como "vendida" sin aportar nada a la
+            -- ganancia, desalineando los dos números (confirmado: la causa de que "Ganancia
+            -- total" pareciera no coincidir con Costo/Recibís × vendidas en publicaciones con
+            -- ventas canceladas).
             COALESCE((
               SELECT SUM(woi.quantity) FROM web_order_items woi
               JOIN web_orders wo ON wo.id = woi.web_order_id
               WHERE woi.ml_item_id = l.ml_item_id AND wo.seller_id = l.seller_id AND wo.channel = 'mercadolibre'
+                AND wo.color = ANY($2::text[])
             ), 0) AS units_sold,
             -- Plata real recibida (precio de venta menos la comisión real que cobró ML), suma
             -- de TODAS las ventas confirmadas de esta publicación puntual — no es una estimación
@@ -479,17 +485,20 @@ async function getComboDisplayDetails(comboIds) {
             (SELECT key FROM product_images WHERE product_id = p.id ORDER BY created_at LIMIT 1) AS image_key,
             GREATEST(0, COALESCE((SELECT SUM(s.quantity) FROM stock s WHERE s.product_id = p.id AND ${stockCounts("s")}), 0)
               - COALESCE(p.stock_reserva, 0)) AS product_available_stock,
+            -- Mismo filtro de color que units_sold/net_revenue_total de getListingsBySeller —
+            -- sin esto un pedido cancelado/rechazado sumaba igual acá.
             COALESCE((
               SELECT SUM(woi.quantity) FROM web_order_items woi
               JOIN web_orders wo ON wo.id = woi.web_order_id
               WHERE woi.product_id = cp.product_id AND wo.seller_id = mc.seller_id AND wo.channel = 'mercadolibre'
+                AND wo.color = ANY($2::text[])
             ), 0) AS product_units_sold
      FROM ml_combo_products cp
      JOIN ml_combos mc ON mc.id = cp.ml_combo_id
      JOIN products p ON p.id = cp.product_id
      WHERE cp.ml_combo_id = ANY($1::uuid[])
      ORDER BY cp.id`,
-    [comboIds]
+    [comboIds, CONFIRMED_ORDER_COLORS]
   );
 
   const map = new Map();

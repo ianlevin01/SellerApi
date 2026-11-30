@@ -553,6 +553,27 @@ export async function answerQuestion(token, questionId, text) {
   return apiWrite("POST", "/answers", token, { question_id: Number(questionId), text });
 }
 
+// Detalle de un reclamo/devolución — usado por mlReturnsService para decidir si un claim se
+// resolvió como devolución a favor del comprador. El formato exacto de esta respuesta no está
+// 100% confirmado hasta ver un caso real en producción (la API de post-venta de ML cambió de
+// forma varias veces) — la interpretación de este payload está aislada en
+// mlReturnsService.interpretClaim() para poder ajustarla rápido sin tocar el resto del flujo.
+// Confirmado con developers de ML (18/10): el recurso real es v1, no v2 — devuelve status, type,
+// resource, resource_id, resolution.reason (ver mlReturnsService.interpretClaim).
+export async function getClaim(token, claimId) {
+  return apiGet(`/post-purchase/v1/claims/${claimId}`, token);
+}
+
+// Tracking y estado real del envío de DEVOLUCIÓN (el producto volviendo del comprador) —
+// confirmado con developers de ML (19/10): va asociado al claim, no al pack. La respuesta trae
+// shipments[], cada uno con tracking_number/status/type — "delivered" es la señal confirmada de
+// que el envío de vuelta ya se entregó de verdad (recién ahí tiene sentido ir a revisar el
+// producto). Nota la v2 acá, a diferencia de /post-purchase/v1/claims/$CLAIM_ID para el claim
+// en sí (son dos versiones de API distintas, confirmado así por ML).
+export async function getClaimReturns(token, claimId) {
+  return apiGet(`/post-purchase/v2/claims/${claimId}/returns`, token);
+}
+
 // Etiquetas de envío en PDF para uno o más shipments del MISMO vendedor (máximo 50 por
 // request, límite de la propia API de ML). Requiere que el shipment esté en
 // ready_to_ship/ready_to_print — si no, ML devuelve error.

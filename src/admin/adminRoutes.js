@@ -113,6 +113,8 @@ router.post("/ml/labels", async (req, res) => {
 router.get("/ml/wallets",                    h(() => svc.getMlWalletOverview()));
 router.get("/ml/sellers/:id/history",        h(req => svc.getMlSellerHistory(req.params.id)));
 router.patch("/ml/order-items/:id/assign",   h(req => svc.assignMlOrderItemProduct(req.params.id, req.body?.productId)));
+router.get("/ml/returns",                    h(() => svc.getPendingMlReturns()));
+router.patch("/ml/returns/:id/resolve",      h(req => svc.resolveMlReturnReview(req.params.id, req.body || {})));
 
 // Mailing IA
 router.post("/mailing/generate", async (req, res) => {

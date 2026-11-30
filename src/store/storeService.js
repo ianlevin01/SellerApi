@@ -476,8 +476,13 @@ export async function getOrderStats(sellerId) {
   const withGanancia = await computeGanancia(orders, { planId, orderPlatformPct, cotizacion, costUsdByProduct, mlCostMarkupPct });
 
   let totalGanancia = 0, totalVenta = 0, pendientes = 0;
+  // Pedidos que dejaron de ser una venta real (cancelados, reembolsados, rechazados o con la devolución
+  // rechazada) no suman a la venta ni a la ganancia — mismo criterio que isUnpaid en Orders.jsx. Siguen
+  // contando en totalPedidos.
+  const NOT_A_SALE = ["cancelled", "refunded", "rejected", "return_rejected"];
   for (const o of withGanancia) {
     const status = o.color || "pending";
+    if (NOT_A_SALE.includes(status)) continue;
     if (!["pending", "consultation"].includes(status)) totalGanancia += Number(o.ganancia_vendedor || 0);
     totalVenta += Number(o.total || 0);
     if (["pending", "consultation"].includes(status)) pendientes++;

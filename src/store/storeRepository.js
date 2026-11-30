@@ -179,7 +179,7 @@ export async function getOrders(sellerId, { limit = 30, offset = 0, status, sear
        wo.ml_shipping_cost, wo.ml_order_id, wo.ml_logistic_type,
        wo.ml_flex_courier_cost, wo.ml_flex_bonus, wo.ml_iibb_amount, wo.ml_financing_cost, wo.ml_coupon_cost,
        wo.ml_receiver_city, wo.ml_receiver_province, wo.ml_receiver_zip, wo.ml_flex_zone,
-       wo.color, wo.created_at, wo.order_id, wo.channel,
+       wo.color, wo.created_at, wo.order_id, wo.channel, wo.return_review_status,
        COALESCE(
          (SELECT json_agg(json_build_object(
            'id',                  woi.id,

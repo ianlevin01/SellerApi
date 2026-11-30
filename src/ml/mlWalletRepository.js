@@ -86,6 +86,10 @@ export async function getPendingChargesBySeller() {
     `SELECT seller_id, id AS order_id, ml_order_id, ml_cost_amount, created_at
      FROM web_orders
      WHERE channel = 'mercadolibre' AND ml_charge_status = 'pending'
+       -- Un pedido con una devolución real esperando revisión física no se cobra mientras tanto — si se
+       -- resuelve rechazada, el vendedor ya debía ese costo igual y se cobra normal después; si se aprueba,
+       -- ya se le acredita directo, cobrarlo en el medio solo complicaría la reversión.
+       AND return_review_status IS NULL
      ORDER BY seller_id, created_at`
   );
   const bySeller = new Map();
@@ -103,6 +107,7 @@ export async function getPendingOrdersForSeller(sellerId) {
     `SELECT id AS order_id, ml_order_id, ml_cost_amount, created_at
      FROM web_orders
      WHERE seller_id = $1 AND channel = 'mercadolibre' AND ml_charge_status = 'pending'
+       AND return_review_status IS NULL
      ORDER BY created_at`,
     [sellerId]
   );
@@ -117,6 +122,7 @@ export async function getBlockedOrdersForSeller(sellerId, graceHours) {
      FROM web_orders
      WHERE seller_id = $1 AND channel = 'mercadolibre' AND ml_charge_status = 'pending'
        AND created_at <= now() - ($2 || ' hours')::interval
+       AND return_review_status IS NULL
      ORDER BY created_at`,
     [sellerId, graceHours]
   );

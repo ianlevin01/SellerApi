@@ -4,6 +4,8 @@ import { notifySellerCvuVerified, notifySellerPayoutTransferred, sendOrderPackag
 import * as mlWalletService from "../ml/mlWalletService.js";
 import { getPlanMlGraceHours, invalidatePlanCache } from "../utils/sellerPlan.js";
 import * as subscriptionRepository from "../subscriptions/subscriptionRepository.js";
+import * as mlReturnsRepository from "../ml/mlReturnsRepository.js";
+import { resolveReturn as resolveMlReturn } from "../ml/mlReturnsService.js";
 import { getCotizacion } from "../payouts/payoutsRepository.js";
 import { getSellerPlatformPct, shownCostWithOverride } from "../utils/pricing.js";
 import { getValidToken } from "../ml/mlTokenService.js";
@@ -459,4 +461,15 @@ export async function updateProductDimensions(productId, body) {
     dims_reviewed: dims_reviewed !== undefined ? Boolean(dims_reviewed) : undefined,
   });
   return { message: "Dimensiones actualizadas" };
+}
+
+// ── Devoluciones de ML pendientes de revisión física ──────────────────────
+export async function getPendingMlReturns() {
+  return mlReturnsRepository.getPendingReturns();
+}
+
+export async function resolveMlReturnReview(returnId, { approved, amount, trackingCode }) {
+  if (typeof approved !== "boolean") throw { status: 400, message: "Falta indicar si se aprueba o rechaza la devolución" };
+  await resolveMlReturn(returnId, { approved, amount, trackingCode });
+  return { message: approved ? "Devolución aprobada — se acreditó el costo al vendedor" : "Devolución rechazada — no se acreditó nada" };
 }
