@@ -8,7 +8,7 @@ import { packUnits } from "./mlPacks.js";
 import { getCotizacion } from "../payouts/payoutsRepository.js";
 import { getSellerPlatformPct, shownCostWithOverride } from "../utils/pricing.js";
 import { getSellerPlan } from "../utils/sellerPlan.js";
-import { sendMlSaleNotification, sendMlQuestionNotification, sendMlQuestionNeedsHumanNotification, sendMlClaimNotification } from "../email/buyerEmails.js";
+import { sendMlSaleNotification, sendMlQuestionNotification, sendMlQuestionNeedsHumanNotification } from "../email/buyerEmails.js";
 import { tryUseSellerStock, markItemSellerStock } from "../purchase/purchaseRepository.js";
 import { handleOrderCancelled, handleClaimEvent, queueShippedCancellationForReview } from "./mlReturnsService.js";
 import * as questionsRepo from "./mlQuestionsRepository.js";
@@ -618,12 +618,8 @@ async function escalateToHuman({ sellerId, questionRowId, mlItemId, questionText
 // lo manda así. El resource llega como ".../post-purchase/v1/claims/$CLAIM_ID" (o variantes),
 // el claim id es siempre el último segmento del path.
 async function handleClaim(conn, resourcePath) {
-  const sellerEmail = await pool.query(`SELECT email FROM sellers WHERE id = $1`, [conn.seller_id])
-    .then(r => r.rows[0]?.email);
-  if (sellerEmail) {
-    sendMlClaimNotification(sellerEmail, {}).catch(() => {});
-  }
-
+  // El aviso al vendedor lo decide handleClaimEvent, una sola vez por reclamo nuevo: antes se mandaba un mail
+  // en CADA notificación y un reclamo genera decenas (cada mensaje, cambio de estado, novedad de la devolución).
   const claimId = String(resourcePath || "").split("/").filter(Boolean).pop();
   if (!claimId) return;
   await handleClaimEvent(conn, claimId);

@@ -23,6 +23,19 @@ export async function claimReturn({ idempotencyKey, reason, sellerId, webOrderId
   return rows[0] || null;
 }
 
+// Un aviso por reclamo: el INSERT con ON CONFLICT es la idempotencia — devuelve la fila solo la primera vez
+// que se ve ese claim_id, así el servicio sabe que le toca mandar el mail (ver mlReturnsService.notifyNewClaim).
+export async function claimNotification({ claimId, sellerId, mlOrderId }) {
+  const { rows } = await pool.query(
+    `INSERT INTO ml_claim_notifications (claim_id, seller_id, ml_order_id)
+     VALUES ($1, $2, $3)
+     ON CONFLICT (claim_id) DO NOTHING
+     RETURNING claim_id`,
+    [claimId, sellerId, mlOrderId]
+  );
+  return rows[0] || null;
+}
+
 // Refresca tracking/estado del envío de devolución de una revisión YA encolada — se llama de
 // nuevo cada vez que ML vuelve a notificar el mismo claim (ej. el envío pasó de "shipped" a
 // "delivered"), sin tocar nada de la plata ni el review_status.

@@ -3,7 +3,7 @@ import * as walletRepo from "./mlWalletRepository.js";
 import * as returnsRepo from "./mlReturnsRepository.js";
 import * as svc from "./mlService.js";
 import { getValidToken } from "./mlTokenService.js";
-import { sendMlReturnNotification, sendMlCancelledOrderNotification, sendMlPartialRefundNotification } from "../email/buyerEmails.js";
+import { sendMlReturnNotification, sendMlCancelledOrderNotification, sendMlPartialRefundNotification, sendMlClaimNotification } from "../email/buyerEmails.js";
 
 // Confirmado con developers de ML (18/10): GET /post-purchase/v1/claims/$CLAIM_ID devuelve
 // status, type, resource, resource_id, resolution.reason. Los valores de resolution.reason que
@@ -23,6 +23,60 @@ function interpretClaim(claim) {
     isPartialRefund: closed && reason === PARTIAL_REFUND_REASON,
     mlOrderId,
   };
+}
+
+// Aviso al vendedor de un reclamo nuevo. Un reclamo genera MUCHAS notificaciones de post_purchase (cada
+// mensaje, cambio de estado, novedad de la devolución, incluso después de cerrado), así que el mail sale
+// una sola vez por reclamo y solo si:
+//   - sigue abierto y es un reclamo de verdad (mediación o devolución — cancel_purchase/cancel_sale son
+//     cancelaciones, las cubre el aviso de "venta cancelada"),
+//   - se abrió hace poco (la primera notificación llega en minutos; un reclamo viejo nunca es "nuevo"),
+//   - es de un pedido de Ventaz del vendedor, y
+//   - todavía no se avisó (ml_claim_notifications, ver scripts/migration_claim_notifications.sql). Si la
+//     tabla no existe no se manda nada.
+const NOTIFIABLE_CLAIM_TYPES = {
+  mediations: "El comprador abrió un reclamo y Mercado Libre está mediando. Respondelo desde tu cuenta de Mercado Libre.",
+  returns:    "El comprador pidió devolver el producto. Revisalo desde tu cuenta de Mercado Libre.",
+};
+const NEW_CLAIM_WINDOW_MS = 3 * 60 * 60 * 1000;
+
+async function notifyNewClaim(conn, claim) {
+  const reasonText = NOTIFIABLE_CLAIM_TYPES[claim.type];
+  if (claim.status !== "opened" || !reasonText) return;
+  const ageMs = Date.now() - new Date(claim.date_created).getTime();
+  if (!Number.isFinite(ageMs) || ageMs > NEW_CLAIM_WINDOW_MS) return;
+
+  // El reclamo puede ser de un pedido (resource "order") o de un envío (resource "shipment").
+  const column = claim.resource === "shipment" ? "ml_shipment_id" : claim.resource === "order" ? "ml_order_id" : null;
+  if (!column || claim.resource_id == null) return;
+  const { rows } = await pool.query(
+    `SELECT wo.numero, wo.ml_order_id,
+            (SELECT string_agg(DISTINCT woi.name, ', ') FROM web_order_items woi WHERE woi.web_order_id = wo.id) AS item_names
+     FROM web_orders wo
+     WHERE wo.seller_id = $1 AND wo.channel = 'mercadolibre' AND wo.${column} = $2
+     ORDER BY wo.created_at LIMIT 1`,
+    [conn.seller_id, String(claim.resource_id)]
+  );
+  const order = rows[0];
+  if (!order) return; // no es una venta de Ventaz
+
+  let first;
+  try {
+    first = await returnsRepo.claimNotification({ claimId: String(claim.id), sellerId: conn.seller_id, mlOrderId: order.ml_order_id });
+  } catch (err) {
+    console.error("[ml-claims] no se pudo registrar el aviso del reclamo (¿falta crear ml_claim_notifications?):", err.message);
+    return;
+  }
+  if (!first) return; // ya se avisó
+
+  console.log(`[ml-claims] reclamo ${claim.id} (${claim.type}) nuevo del pedido #${order.numero} — se avisa al vendedor`);
+  const sellerEmail = await walletRepo.getSellerEmail(conn.seller_id);
+  if (sellerEmail) {
+    sendMlClaimNotification(sellerEmail, {
+      itemTitle: `Pedido #${order.numero}${order.item_names ? ` — ${order.item_names}` : ""}`,
+      claimReason: reasonText,
+    }).catch(() => {});
+  }
 }
 
 // Se llama desde mlWebhookController cuando llega un webhook del topic "post_purchase"
@@ -52,7 +106,9 @@ export async function handleClaimEvent(conn, claimId) {
   });
   if (!claim) return;
 
-  console.log(`[ml-returns] claim ${claimId} recibido:`, JSON.stringify(claim));
+  console.log(`[ml-returns] claim ${claimId}: ${claim.type}/${claim.status}/${claim.resolution?.reason ?? "-"} (${claim.resource} ${claim.resource_id})`);
+
+  await notifyNewClaim(conn, claim).catch(err => console.error("[ml-claims] no se pudo avisar el reclamo", claimId, err.message));
 
   const { isFullRefund, isPartialRefund, mlOrderId } = interpretClaim(claim);
   if ((!isFullRefund && !isPartialRefund) || !mlOrderId) return;
