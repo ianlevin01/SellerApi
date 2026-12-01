@@ -7,12 +7,18 @@ import { getValidToken } from "../ml/mlTokenService.js";
 import * as mlRepository from "../ml/mlRepository.js";
 import * as mlService from "../ml/mlService.js";
 
+// Hoy ('YYYY-MM-DD') en horario Argentina. No toISOString(), que da la fecha en UTC: entre las 21:00 y las
+// 23:59 hora Argentina ya devuelve el día siguiente (y el último día del mes, el mes siguiente) — mismo
+// criterio que mlStatsService.argToday y que las consultas de mlStatsRepository.
+const ART = "America/Argentina/Buenos_Aires";
+const todayART = () => new Date().toLocaleDateString("en-CA", { timeZone: ART });
+
 // Últimos `monthsBack` meses, más viejo primero, en formato 'YYYY-MM' — incluye el mes actual.
 function lastMonthKeys(monthsBack) {
   const keys = [];
-  const now = new Date();
+  const [currentYear, currentMonth] = todayART().split("-").map(Number);
   for (let i = monthsBack - 1; i >= 0; i--) {
-    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - i, 1));
+    const d = new Date(Date.UTC(currentYear, currentMonth - 1 - i, 1));
     keys.push(`${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`);
   }
   return keys;
@@ -23,7 +29,7 @@ function monthDateRange(monthKey) {
   const from = `${monthKey}-01`;
   const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const to = `${monthKey}-${String(lastDay).padStart(2, "0")}`;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayART();
   return { from, to: to > today ? today : to };
 }
 
@@ -162,7 +168,7 @@ function monthsOverlapping(fromStr, toStr) {
 }
 
 export async function getRangeSummary(sellerId, fromInput, toInput) {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayART();
   const from = fromInput;
   const to = toInput > today ? today : toInput;
   if (!from || !to || from > to) { const e = new Error("Rango de fechas inválido"); e.status = 400; throw e; }
